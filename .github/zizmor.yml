@@ -43,3 +43,8 @@ rules:
       # explicitly, and none that runs pull request code names a secret; see
       # the comment on the trigger.
       - ci.yml
+  self-repository:
+    # ci.yml's `uses: ./` loads the pull request's own action from its
+    # checkout. `$/` would load main's under pull_request_target.
+    ignore:
+      - ci.yml
