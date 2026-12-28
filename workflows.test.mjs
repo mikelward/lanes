@@ -136,7 +136,7 @@ describe("this repository's own lane", () => {
     assert.doesNotMatch(workflow, /^name: CI$/m);
   });
 
-  test("one concurrency group per pull request, canceling stale runs but never on main or an edit", () => {
+  test("one concurrency group per pull request and event, canceling stale runs but never on main or an edit", () => {
     // Without a group every push ran twice (the push, and the body edit
     // beside it) and the older run's lanes failed on the head moving. A
     // push to main gets a commit-keyed group of its own, so no main run is
@@ -149,7 +149,7 @@ describe("this repository's own lane", () => {
     assert.ok(block, "ci.yml has a workflow-level concurrency block");
     assert.equal(workflow.match(/^concurrency:/gm).length, 1);
     assert.ok(block[1].includes(
-      `  group: ci-\${{ ${MAIN} && format('main-{0}', github.sha) || github.event.pull_request.number || github.ref }}\n`,
+      `  group: ci-\${{ ${MAIN} && format('main-{0}', github.sha) || format('{0}-{1}', github.event_name, github.event.pull_request.number || github.ref) }}\n`,
     ));
     assert.ok(block[1].includes(
       `  cancel-in-progress: \${{ !${MAIN} && github.event.action != 'edited' }}\n`,
@@ -192,6 +192,27 @@ describe("this repository's own lane", () => {
     assert.match(workflow, /\n {4}needs: \[classify, test\]\n {4}if: always\(\)\n/);
     assert.match(workflow, /mode: gate/);
     assert.match(workflow, /results: >-\n {12}test=\$\{\{ needs\.test\.result \}\}/);
+  });
+
+  test("only init and finalize read the lanes App's key, and only from main's copy", () => {
+    // Under pull_request_target a job that runs the pull request's code must
+    // hold no secret. Getting this wrong turns no job red.
+    const names = [...workflow.slice(workflow.indexOf("\njobs:\n")).matchAll(/^ {2}([\w-]+):$/gm)].map((m) => m[1]);
+    const holders = names.filter((name) => /secrets\.|environment:/.test(jobBlock(name)));
+    assert.deepEqual(holders, ["init", "finalize"]);
+    for (const block of holders.map(jobBlock)) {
+      assert.match(block, /^ {4}environment: lanes$/m);
+      assert.match(block, /^ {4}if: .*github\.ref == 'refs\/heads\/main'/m);
+      assert.doesNotMatch(block, /^ +(- )?run:/m);
+    }
+  });
+
+  test("every checkout names the pull request's merge ref", () => {
+    // The default under pull_request_target is main's tip, so a checkout
+    // without it would test main and pass.
+    const checkouts = workflow.match(/uses: actions\/checkout@/g).length;
+    const refs = workflow.match(/ref: \$\{\{ .*format\('refs\/pull\/\{0\}\/merge'/g).length;
+    assert.equal(refs, checkouts);
   });
 
   test("the test job skips on a docs-only diff, now that the ruleset requires lanes", () => {
@@ -427,8 +448,8 @@ describe("the zizmor workflow", () => {
 
   test("excuses this repository's own privileged triggers, nothing else", () => {
     // codex-review.yml and codex-review-check.yml both carry
-    // pull_request_target deliberately and check nothing out. Compared
-    // whole, so a new workflow reaching for pull_request_target is still
+    // pull_request_target deliberately and check nothing out; ci.yml checks
+    // out the merge ref, in jobs that hold no secret (below). Compared whole, so a new workflow reaching for pull_request_target is still
     // flagged. Anchored through the full mapping chain, not just the leaf
     // `ignore:` key — a rename or move of `dangerous-triggers` or `ignore`
     // must fall through to zero, not match a list-item anywhere in the file.
@@ -436,6 +457,6 @@ describe("the zizmor workflow", () => {
     // the policies extraction above stops at a dedent.
     const m = policyRules.match(/^rules:\n[\s\S]*? {2}dangerous-triggers:\n {4}ignore:\n((?: {6}.*\n?)*)/);
     const ignored = m ? [...m[1].matchAll(/^ +- (\S+)$/gm)].map((mm) => mm[1]) : [];
-    assert.deepStrictEqual(ignored, ["codex-review.yml", "codex-review-check.yml"]);
+    assert.deepStrictEqual(ignored, ["codex-review.yml", "codex-review-check.yml", "ci.yml"]);
   });
 });
