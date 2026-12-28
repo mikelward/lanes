@@ -158,40 +158,40 @@ describe("this repository's own lane", () => {
   });
 
   test("classify and the gate run the merged engine; only test runs the branch's copy", () => {
-    // In the lane jobs, `uses: $/` (or the workspace-relative `./`) would
-    // let a pull request rewrite the engine and be judged by its own
-    // rewrite -- the self-blessing hole SPEC.md names. `@main` is
-    // deliberate for the same reason it is in every consumer: there is no
-    // release step, so main IS the release. Inside the test job the
-    // branch's own copy is the point -- the integration step loads the
-    // branch's manifest, and nothing gates on its output; its exit status
-    // feeds the test job's result, which the @main gate assesses. It takes
-    // GitHub's self-repository form, `$/`, which resolves to the running
-    // commit rather than to the workspace: the `./` form is what zizmor
-    // 1.30.0's self-repository audit rejects, so its return here would
-    // redden the required scan as well as reintroduce a dependency on
-    // whatever a prior step left checked out.
-    const jobs = { classify: jobBlock("classify"), test: jobBlock("test"), lanes: jobBlock("lanes") };
+    // In the lane jobs, `uses: ./` would let a pull request rewrite the
+    // engine and be judged by its own rewrite -- the self-blessing hole
+    // SPEC.md names. `@main` is deliberate for the same reason it is in every
+    // consumer: there is no release step, so main IS the release. Inside the
+    // test job the branch's own copy is the point: only its exit status counts,
+    // through the test job's result, which the @main gate assesses. It takes
+    // `./`, the checked-out merge ref: `$/` is the commit the workflow runs
+    // from, main's under pull_request_target, and would test main and pass.
+    const jobs = { classify: jobBlock("classify"), test: jobBlock("test"), finalize: jobBlock("finalize") };
     for (const [name, block] of Object.entries(jobs)) {
       assert.ok(block.length > 0, `the ${name} job block was found`);
     }
-    for (const name of ["classify", "lanes"]) {
+    for (const name of ["classify", "finalize"]) {
       assert.match(jobs[name], /uses: mikelward\/lanes@main/, `${name} runs the merged engine`);
       assert.doesNotMatch(jobs[name], /uses: [.$]\//, `${name} must not run the branch's own copy`);
     }
-    assert.match(jobs.test, /uses: \$\//, "the test job exercises the branch's own manifest");
-    assert.doesNotMatch(jobs.test, /uses: \.\//, "the workspace-relative form is what zizmor rejects");
+    assert.match(jobs.test, /uses: \.\/\n/, "the test job exercises the branch's own manifest");
+    assert.ok(jobs.test.indexOf("uses: actions/checkout@") < jobs.test.indexOf("uses: ./"), "checked out first");
+    assert.doesNotMatch(jobs.test, /uses: \$\//, "that form is main's copy under pull_request_target");
     assert.doesNotMatch(jobs.test, /uses: mikelward\/lanes@main/);
   });
 
-  test("the required check is the always-reporting gate, named lanes", () => {
-    // `if: always()` is what makes `lanes` safe to require: without it the
-    // gate is skipped whenever classify or test is, and GitHub counts a
-    // skipped required check as satisfied.
-    assert.match(workflow, /\n {2}lanes:\n {4}name: lanes\n/);
-    assert.match(workflow, /\n {4}needs: \[classify, test\]\n {4}if: always\(\)\n/);
-    assert.match(workflow, /mode: gate/);
-    assert.match(workflow, /results: >-\n {12}test=\$\{\{ needs\.test\.result \}\}/);
+  test("finalize publishes a verdict however classify and test ended", () => {
+    // Without `!cancelled()` it is skipped whenever classify or test is, and
+    // the required status stays pending.
+    const finalize = jobBlock("finalize");
+    assert.match(finalize, /\n {4}needs: \[init, classify, test\]\n {4}if: \$\{\{ !cancelled\(\) && /);
+    assert.match(finalize, /mode: gate/);
+    assert.match(finalize, /results: >-\n {12}test=\$\{\{ needs\.test\.result \}\}/);
+  });
+
+  test("a pull request starts one run, from main's copy of this file", () => {
+    assert.match(workflow, /^ {2}pull_request_target:$/m);
+    assert.doesNotMatch(workflow, /^ {2}pull_request:/m);
   });
 
   test("only init and finalize read the lanes App's key, and only from main's copy", () => {
@@ -217,7 +217,7 @@ describe("this repository's own lane", () => {
 
   test("the test job skips on a docs-only diff, now that the ruleset requires lanes", () => {
     // Safe now that the main ruleset requires `lanes`, not `test`, directly:
-    // `lanes` re-derives the classification itself (`mode: gate`) rather
+    // `finalize` re-derives the classification itself (`mode: gate`) rather
     // than trusting classify's output, so a skipped `test` no longer
     // satisfies anything by itself.
     assert.match(workflow, /mode: classify/);
